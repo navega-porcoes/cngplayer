@@ -139,7 +139,7 @@
 
   <!-- TELA 4: REPRODUTOR DE VÍDEO -->
   <div id="player-screen" class="player-screen hidden">
-    <video id="video-player" class="video-player" playsinline webkit-playsinline></video>
+    <video id="video-player" class="video-player" playsinline webkit-playsinline controls="false"></video>
 
     <div id="player-message" class="player-message hidden"></div>
 
@@ -177,6 +177,7 @@
     <div id="modal-box" class="modal-box"></div>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <script src="app.js"></script>
 </body>
 </html>
