@@ -125,10 +125,9 @@ function initDeviceIdentity() {
   }
 
   const macEl = document.getElementById('device-mac');
-const keyEl = document.getElementById('device-key');
-if (macEl) macEl.textContent = savedMac;
-if (keyEl) keyEl.textContent = savedKey;
-
+  const keyEl = document.getElementById('device-key');
+  if (macEl) macEl.textContent = savedMac;
+  if (keyEl) keyEl.textContent = savedKey;
 }
 
 // 2. Configurações salvas (PIN padrão 0000, fontes de mídia e datas)
@@ -456,14 +455,12 @@ async function parseM3UContentAsync(m3uText, onProgress) {
   };
 }
 
-async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
+async function fetchWithSignalTimeout(requestUrl, timeoutMs = 15000) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
-    const proxiedUrl = `${WORKER_URL}?url=${encodeURIComponent(url)}`;
-const resp = await fetch(proxiedUrl, controller ? { signal: controller.signal } : undefined);
-
+    const resp = await fetch(requestUrl, controller ? { signal: controller.signal } : undefined);
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -471,6 +468,75 @@ const resp = await fetch(proxiedUrl, controller ? { signal: controller.signal } 
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
+  let directError = null;
+
+  // 1. Tenta leitura direta sem proxy primeiro
+  try {
+    const directText = await fetchWithSignalTimeout(url, timeoutMs);
+    if (directText && directText.trim()) {
+      return directText;
+    }
+  } catch (err) {
+    directError = err;
+  }
+
+  // 2. Fallback pelo Worker caso o acesso direto seja bloqueado por CORS/ambiente
+  if (WORKER_URL && /^https?:\/\//i.test(WORKER_URL)) {
+    try {
+      const proxiedUrl = `${WORKER_URL}?url=${encodeURIComponent(url)}`;
+      return await fetchWithSignalTimeout(proxiedUrl, timeoutMs);
+    } catch (proxyErr) {
+      const proxyMsg = proxyErr && proxyErr.message ? proxyErr.message : 'falha no proxy';
+      const directMsg = directError && directError.message ? directError.message : 'bloqueio no ambiente';
+      throw new Error(`Direto: ${directMsg} | Proxy: ${proxyMsg}`);
+    }
+  }
+
+  throw directError || new Error('Leitura direta bloqueada neste ambiente.');
+}
+
+async function loadM3UContentIntoCatalog(rawText, sourceName = 'Lista M3U', onProgress) {
+  if (isLoadingPlaylist) {
+    return { ok: false, message: 'Carregamento em andamento...' };
+  }
+
+  isLoadingPlaylist = true;
+  try {
+    const parsed = await parseM3UContentAsync(rawText, onProgress);
+
+    if (!parsed) {
+      return {
+        ok: false,
+        message: 'Nenhuma mídia encontrada.'
+      };
+    }
+
+    activeCatalogData = parsed.catalog;
+    lastLoadStats = {
+      ...parsed.counts,
+      sourceName
+    };
+
+    return {
+      ok: true,
+      counts: parsed.counts,
+      message: `"${sourceName}" carregado: ${parsed.counts.live} TV, ${parsed.counts.movies} filmes e ${parsed.counts.series} séries.`
+    };
+  } finally {
+    isLoadingPlaylist = false;
+  }
+}
+
+async function importM3UFileIntoCatalog(file, onProgress) {
+  if (!file) {
+    return { ok: false, message: 'Nenhum arquivo selecionado.' };
+  }
+  const text = await file.text();
+  const cleanName = String(file.name || 'Arquivo M3U').replace(/\.(m3u8?|txt)$/i, '');
+  return await loadM3UContentIntoCatalog(text, cleanName, onProgress);
 }
 
 async function loadPlaylistIntoCatalog(playlistObj, onProgress) {
@@ -1225,7 +1291,7 @@ function renderSettingsPanel() {
       <div class="info-card">
         <h3>Informações da Conta</h3>
         <div class="info-row"><span>Status</span><strong>${appSettings.status}</strong></div>
-        <div class="info-row"><span>Fonte ativa</span><strong>${activeList ? activeList.name : 'Nenhuma fonte adicionada'}</strong></div>
+        <div class="info-row"><span>Fonte ativa</span><strong>${activeList ? activeList.name : (lastLoadStats.sourceName || 'Nenhuma fonte adicionada')}</strong></div>
         <div class="info-row"><span>Conteúdo carregado</span><strong>${loadedSummary}</strong></div>
         <div class="info-row"><span>Data de registro</span><strong>${appSettings.registeredAt}</strong></div>
         <div class="info-row"><span>Expira em</span><strong>${appSettings.expiresAt}</strong></div>
@@ -1325,10 +1391,8 @@ function renderSettingsPanel() {
         const updatedFb = document.getElementById('pl-feedback');
         if (updatedFb) {
           updatedFb.style.color = '#ffd180';
-          const reason = err && err.name === 'AbortError'
-            ? 'Tempo limite esgotado ao buscar a URL.'
-            : 'Leitura direta bloqueada neste ambiente.';
-          updatedFb.textContent = `Salvo! ${reason}`;
+          const detail = err && err.message ? err.message : 'Leitura bloqueada neste ambiente.';
+          updatedFb.textContent = `Salvo! (${detail})`;
         }
       }
     });
@@ -1474,26 +1538,42 @@ searchInputEl?.addEventListener('input', (e) => {
   renderCategoryItems(true);
 });
 
+// Suporte opcional caso você adicione um <input type="file" id="m3u-file-input"> no HTML
+const m3uFileInputEl = document.getElementById('m3u-file-input');
+m3uFileInputEl?.addEventListener('change', async (e) => {
+  const selectedFile = e.target.files && e.target.files[0];
+  if (!selectedFile) return;
+  const res = await importM3UFileIntoCatalog(selectedFile);
+  if (res.ok && activeScreen === 'catalog') {
+    renderCategories();
+    renderCategoryItems(true);
+  }
+});
+
 // 8. Controle de navegação da Tela Inicial e Atalhos de Teclado/Controle Remoto
 let currentIndex = 0;
 const focusables = document.querySelectorAll('.focusable');
 
 function updateFocus(newIndex) {
+  if (!focusables || focusables.length === 0) return;
+  const safeIndex = Math.max(0, Math.min(newIndex, focusables.length - 1));
   focusables.forEach((el) => el.classList.remove('active'));
-  currentIndex = newIndex;
+  currentIndex = safeIndex;
   focusables[currentIndex].classList.add('active');
 }
 
 async function handleAction(action) {
   if (action === 'reload') {
     const status = document.getElementById('status-text');
-    status.textContent = 'Carregando...';
+    if (status) status.textContent = 'Carregando...';
     renderLightning(false);
     const loaded = await autoLoadPrimaryPlaylist();
     setTimeout(() => {
-      status.textContent = loaded && activeCatalogData
-        ? `Ativo: ${lastLoadStats.sourceName}`
-        : 'Período de teste encerrado';
+      if (status) {
+        status.textContent = loaded && activeCatalogData
+          ? `Ativo: ${lastLoadStats.sourceName}`
+          : 'Período de teste encerrado';
+      }
     }, 600);
   } else if (action === 'live' || action === 'movies' || action === 'series') {
     openCatalog(action);
@@ -1546,8 +1626,9 @@ document?.addEventListener('keydown', (e) => {
   } else if (e.key === 'ArrowUp') {
     if (currentIndex === 4) updateFocus(0);
   } else if (e.key === 'Enter') {
-    const action = focusables[currentIndex].getAttribute('data-action');
-    handleAction(action);
+    const targetEl = focusables[currentIndex];
+    const action = targetEl?.getAttribute('data-action');
+    if (action) handleAction(action);
   }
 });
 
