@@ -379,8 +379,9 @@ function yieldToUI() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function parseM3UContentAsync(m3uText, onProgress) {
+async function parseM3UContentAsync(m3uText, onProgress, options = {}) {
   const lines = String(m3uText || '').split(/\r?\n/);
+  const maxItems = Number.isFinite(options.maxItems) && options.maxItems > 0 ? options.maxItems : Infinity;
 
   const sections = {
     live: new Map(),
@@ -390,7 +391,7 @@ async function parseM3UContentAsync(m3uText, onProgress) {
 
   let pendingMeta = null;
   let counts = { live: 0, movies: 0, series: 0 };
-  const CHUNK_SIZE = 2500;
+  const CHUNK_SIZE = 1500;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -425,6 +426,10 @@ async function parseM3UContentAsync(m3uText, onProgress) {
 
         counts[secKey] += 1;
         pendingMeta = null;
+
+        if (counts.live + counts.movies + counts.series >= maxItems) {
+          break;
+        }
       }
     }
 
@@ -469,7 +474,7 @@ function getCapacitorHttpPlugin() {
   return null;
 }
 
-async function fetchNativeCapacitorHttp(requestUrl, timeoutMs = 15000) {
+async function fetchNativeCapacitorHttp(requestUrl, timeoutMs = 45000) {
   const capHttp = getCapacitorHttpPlugin();
   if (!capHttp || typeof capHttp.get !== 'function') {
     return null;
@@ -498,7 +503,7 @@ async function fetchNativeCapacitorHttp(requestUrl, timeoutMs = 15000) {
   return '';
 }
 
-async function fetchWithSignalTimeout(requestUrl, timeoutMs = 15000) {
+async function fetchWithSignalTimeout(requestUrl, timeoutMs = 45000) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
@@ -513,7 +518,7 @@ async function fetchWithSignalTimeout(requestUrl, timeoutMs = 15000) {
   }
 }
 
-async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
+async function fetchM3UByUrlWithTimeout(url, timeoutMs = 45000) {
   // 1. Se estiver no APK Android com CapacitorHttp, faz requisição nativa direto pelo aparelho
   const capHttp = getCapacitorHttpPlugin();
   if (capHttp) {
@@ -545,6 +550,8 @@ async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
   throw directError || new Error('Leitura direta bloqueada neste ambiente.');
 }
 
+const INITIAL_FAST_LIMIT = 300;
+
 async function loadPlaylistIntoCatalog(playlistObj, onProgress) {
   if (!playlistObj || !playlistObj.url) {
     activeCatalogData = null;
@@ -558,26 +565,48 @@ async function loadPlaylistIntoCatalog(playlistObj, onProgress) {
 
   isLoadingPlaylist = true;
   try {
-    const rawText = await fetchM3UByUrlWithTimeout(playlistObj.url, 15000);
-    const parsed = await parseM3UContentAsync(rawText, onProgress);
+    const rawText = await fetchM3UByUrlWithTimeout(playlistObj.url, 45000);
 
-    if (!parsed) {
+    // 1. "Abre a torneira": monta os primeiros 300 itens rápido para liberar o catálogo
+    const initialParsed = await parseM3UContentAsync(rawText, onProgress, { maxItems: INITIAL_FAST_LIMIT });
+    if (!initialParsed) {
       return {
         ok: false,
         message: 'Nenhuma mídia encontrada.'
       };
     }
 
-    activeCatalogData = parsed.catalog;
+    activeCatalogData = initialParsed.catalog;
     lastLoadStats = {
-      ...parsed.counts,
+      ...initialParsed.counts,
       sourceName: playlistObj.name
     };
 
+    if (typeof onProgress === 'function') {
+      onProgress(40, initialParsed.counts);
+    }
+    await yieldToUI();
+
+    // 2. Carrega o restante da lista em seguida sem travar a interface
+    const fullParsed = await parseM3UContentAsync(rawText, (pct, counts) => {
+      if (typeof onProgress === 'function') {
+        const mappedPct = Math.min(99, 40 + Math.round((pct / 100) * 59));
+        onProgress(mappedPct, counts);
+      }
+    });
+
+    if (fullParsed) {
+      activeCatalogData = fullParsed.catalog;
+      lastLoadStats = {
+        ...fullParsed.counts,
+        sourceName: playlistObj.name
+      };
+    }
+
     return {
       ok: true,
-      counts: parsed.counts,
-      message: `"${playlistObj.name}" carregado: ${parsed.counts.live} TV, ${parsed.counts.movies} filmes e ${parsed.counts.series} séries.`
+      counts: lastLoadStats,
+      message: `"${playlistObj.name}" carregado: ${lastLoadStats.live} TV, ${lastLoadStats.movies} filmes e ${lastLoadStats.series} séries.`
     };
   } finally {
     isLoadingPlaylist = false;
