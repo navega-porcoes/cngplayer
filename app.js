@@ -455,6 +455,49 @@ async function parseM3UContentAsync(m3uText, onProgress) {
   };
 }
 
+function getCapacitorHttpPlugin() {
+  try {
+    const cap = window.Capacitor;
+    if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+      if (cap.Plugins && cap.Plugins.CapacitorHttp) {
+        return cap.Plugins.CapacitorHttp;
+      }
+    }
+  } catch (err) {
+    // Ignora caso não esteja no ambiente nativo
+  }
+  return null;
+}
+
+async function fetchNativeCapacitorHttp(requestUrl, timeoutMs = 15000) {
+  const capHttp = getCapacitorHttpPlugin();
+  if (!capHttp || typeof capHttp.get !== 'function') {
+    return null;
+  }
+
+  const response = await capHttp.get({
+    url: requestUrl,
+    headers: {
+      'User-Agent': 'IPTVSmartersPlayer',
+      'Accept': '*/*'
+    },
+    connectTimeout: timeoutMs,
+    readTimeout: timeoutMs
+  });
+
+  if (response && typeof response.status === 'number' && (response.status < 200 || response.status >= 300)) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  if (response && typeof response.data === 'string') {
+    return response.data;
+  }
+  if (response && response.data != null) {
+    return String(response.data);
+  }
+  return '';
+}
+
 async function fetchWithSignalTimeout(requestUrl, timeoutMs = 15000) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -471,9 +514,14 @@ async function fetchWithSignalTimeout(requestUrl, timeoutMs = 15000) {
 }
 
 async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
-  let directError = null;
+  // 1. Se estiver no APK Android com CapacitorHttp, faz requisição nativa direto pelo aparelho
+  const capHttp = getCapacitorHttpPlugin();
+  if (capHttp) {
+    return await fetchNativeCapacitorHttp(url, timeoutMs);
+  }
 
-  // 1. Tenta leitura direta sem proxy primeiro
+  // 2. Fora do APK, tenta direto primeiro e depois fallback pelo Worker
+  let directError = null;
   try {
     const directText = await fetchWithSignalTimeout(url, timeoutMs);
     if (directText && directText.trim()) {
@@ -483,7 +531,6 @@ async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
     directError = err;
   }
 
-  // 2. Fallback pelo Worker caso o acesso direto seja bloqueado por CORS/ambiente
   if (WORKER_URL && /^https?:\/\//i.test(WORKER_URL)) {
     try {
       const proxiedUrl = `${WORKER_URL}?url=${encodeURIComponent(url)}`;
@@ -496,47 +543,6 @@ async function fetchM3UByUrlWithTimeout(url, timeoutMs = 15000) {
   }
 
   throw directError || new Error('Leitura direta bloqueada neste ambiente.');
-}
-
-async function loadM3UContentIntoCatalog(rawText, sourceName = 'Lista M3U', onProgress) {
-  if (isLoadingPlaylist) {
-    return { ok: false, message: 'Carregamento em andamento...' };
-  }
-
-  isLoadingPlaylist = true;
-  try {
-    const parsed = await parseM3UContentAsync(rawText, onProgress);
-
-    if (!parsed) {
-      return {
-        ok: false,
-        message: 'Nenhuma mídia encontrada.'
-      };
-    }
-
-    activeCatalogData = parsed.catalog;
-    lastLoadStats = {
-      ...parsed.counts,
-      sourceName
-    };
-
-    return {
-      ok: true,
-      counts: parsed.counts,
-      message: `"${sourceName}" carregado: ${parsed.counts.live} TV, ${parsed.counts.movies} filmes e ${parsed.counts.series} séries.`
-    };
-  } finally {
-    isLoadingPlaylist = false;
-  }
-}
-
-async function importM3UFileIntoCatalog(file, onProgress) {
-  if (!file) {
-    return { ok: false, message: 'Nenhum arquivo selecionado.' };
-  }
-  const text = await file.text();
-  const cleanName = String(file.name || 'Arquivo M3U').replace(/\.(m3u8?|txt)$/i, '');
-  return await loadM3UContentIntoCatalog(text, cleanName, onProgress);
 }
 
 async function loadPlaylistIntoCatalog(playlistObj, onProgress) {
@@ -680,6 +686,63 @@ let playerSectionMode = 'movies';
 let playerControlsTimer = null;
 let resumeTargetSeconds = 0;
 let lastProgressSaveTs = 0;
+let hlsInstance = null;
+
+function destroyHlsInstance() {
+  if (hlsInstance) {
+    try {
+      hlsInstance.destroy();
+    } catch (err) {
+      // Ignora erro ao destruir instância HLS
+    }
+    hlsInstance = null;
+  }
+}
+
+function attachMediaSource(url) {
+  destroyHlsInstance();
+  videoPlayerEl.pause();
+  videoPlayerEl.removeAttribute('src');
+  videoPlayerEl.load();
+
+  const isHlsUrl = /\.m3u8(\?.*)?$/i.test(url);
+  if (
+    isHlsUrl &&
+    window.Hls &&
+    typeof window.Hls.isSupported === 'function' &&
+    window.Hls.isSupported() &&
+    !videoPlayerEl.canPlayType('application/vnd.apple.mpegurl')
+  ) {
+    hlsInstance = new window.Hls({ enableWorker: true });
+    hlsInstance.loadSource(url);
+    hlsInstance.attachMedia(videoPlayerEl);
+    hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      videoPlayerEl.play().catch(() => {
+        playerMessageEl.textContent = 'Não foi possível iniciar a reprodução neste ambiente.';
+        playerMessageEl.classList.remove('hidden');
+        updatePlayPauseButton();
+      });
+    });
+    hlsInstance.on(window.Hls.Events.ERROR, (_ev, data) => {
+      if (data && data.fatal) {
+        playerMessageEl.textContent = 'Nenhuma mídia encontrada para reprodução.';
+        playerMessageEl.classList.remove('hidden');
+        updatePlayPauseButton();
+      }
+    });
+    return;
+  }
+
+  videoPlayerEl.src = url;
+  const playPromise = videoPlayerEl.play();
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch(() => {
+      playerMessageEl.textContent = 'Não foi possível iniciar a reprodução neste ambiente.';
+      playerMessageEl.classList.remove('hidden');
+      updatePlayPauseButton();
+    });
+  }
+}
 
 function normalizeSeriesName(title) {
   return String(title || '')
@@ -811,26 +874,18 @@ function loadItemIntoPlayer(index) {
   updatePlayerModeControls();
   showPlayerControlsTemporarily();
 
-  videoPlayerEl.pause();
-  videoPlayerEl.removeAttribute('src');
-  videoPlayerEl.load();
-
   if (!url) {
+    destroyHlsInstance();
+    videoPlayerEl.pause();
+    videoPlayerEl.removeAttribute('src');
+    videoPlayerEl.load();
     playerMessageEl.textContent = 'Nenhuma mídia encontrada para reprodução.';
     playerMessageEl.classList.remove('hidden');
     updatePlayPauseButton();
     return;
   }
 
-  videoPlayerEl.src = url;
-  const playPromise = videoPlayerEl.play();
-  if (playPromise && typeof playPromise.catch === 'function') {
-    playPromise.catch(() => {
-      playerMessageEl.textContent = 'Não foi possível iniciar a reprodução neste ambiente.';
-      playerMessageEl.classList.remove('hidden');
-      updatePlayPauseButton();
-    });
-  }
+  attachMediaSource(url);
 }
 
 function openPlayerWithItem(item, listContext) {
@@ -856,6 +911,7 @@ function closePlayer() {
   }
 
   if (playerControlsTimer) clearTimeout(playerControlsTimer);
+  destroyHlsInstance();
   videoPlayerEl.pause();
   videoPlayerEl.removeAttribute('src');
   videoPlayerEl.load();
@@ -869,7 +925,7 @@ function closePlayer() {
 btnPlayerBackEl?.addEventListener('click', closePlayer);
 
 btnPlayerPlayPauseEl?.addEventListener('click', () => {
-  if (!videoPlayerEl.src) return;
+  if (!videoPlayerEl.src && !hlsInstance) return;
   if (videoPlayerEl.paused) {
     videoPlayerEl.play().catch(() => {});
   } else {
@@ -905,7 +961,6 @@ btnPlayerNextEl?.addEventListener('click', () => {
   if (playerQueueIndex < playerQueue.length - 1) {
     loadItemIntoPlayer(playerQueueIndex + 1);
   }
-  // Sem mais episódios: permanece na mesma tela aguardando o usuário voltar
 });
 
 playerProgressEl?.addEventListener('input', () => {
@@ -983,7 +1038,7 @@ videoPlayerEl?.addEventListener('ended', () => {
 });
 
 videoPlayerEl?.addEventListener('error', () => {
-  if (!videoPlayerEl.src) return;
+  if (!videoPlayerEl.src && !hlsInstance) return;
   playerMessageEl.textContent = 'Nenhuma mídia encontrada para reprodução.';
   playerMessageEl.classList.remove('hidden');
   updatePlayPauseButton();
@@ -1291,7 +1346,7 @@ function renderSettingsPanel() {
       <div class="info-card">
         <h3>Informações da Conta</h3>
         <div class="info-row"><span>Status</span><strong>${appSettings.status}</strong></div>
-        <div class="info-row"><span>Fonte ativa</span><strong>${activeList ? activeList.name : (lastLoadStats.sourceName || 'Nenhuma fonte adicionada')}</strong></div>
+        <div class="info-row"><span>Fonte ativa</span><strong>${activeList ? activeList.name : 'Nenhuma fonte adicionada'}</strong></div>
         <div class="info-row"><span>Conteúdo carregado</span><strong>${loadedSummary}</strong></div>
         <div class="info-row"><span>Data de registro</span><strong>${appSettings.registeredAt}</strong></div>
         <div class="info-row"><span>Expira em</span><strong>${appSettings.expiresAt}</strong></div>
@@ -1538,18 +1593,6 @@ searchInputEl?.addEventListener('input', (e) => {
   renderCategoryItems(true);
 });
 
-// Suporte opcional caso você adicione um <input type="file" id="m3u-file-input"> no HTML
-const m3uFileInputEl = document.getElementById('m3u-file-input');
-m3uFileInputEl?.addEventListener('change', async (e) => {
-  const selectedFile = e.target.files && e.target.files[0];
-  if (!selectedFile) return;
-  const res = await importM3UFileIntoCatalog(selectedFile);
-  if (res.ok && activeScreen === 'catalog') {
-    renderCategories();
-    renderCategoryItems(true);
-  }
-});
-
 // 8. Controle de navegação da Tela Inicial e Atalhos de Teclado/Controle Remoto
 let currentIndex = 0;
 const focusables = document.querySelectorAll('.focusable');
@@ -1582,14 +1625,18 @@ async function handleAction(action) {
   }
 }
 
+function isBackKeyEvent(e) {
+  return e.key === 'Escape' || e.key === 'Backspace' || e.keyCode === 10009 || e.keyCode === 461;
+}
+
 document?.addEventListener('keydown', (e) => {
   if (!modalOverlay.classList.contains('hidden')) {
-    if (e.key === 'Escape') closeModal();
+    if (isBackKeyEvent(e)) closeModal();
     return;
   }
 
   if (activeScreen === 'player') {
-    if (e.key === 'Escape' || e.key === 'Backspace') {
+    if (isBackKeyEvent(e)) {
       closePlayer();
     } else if (e.key === ' ' || e.key === 'Enter') {
       btnPlayerPlayPauseEl.click();
@@ -1602,7 +1649,7 @@ document?.addEventListener('keydown', (e) => {
   }
 
   if (activeScreen === 'catalog') {
-    if (e.key === 'Escape' || e.key === 'Backspace') {
+    if (isBackKeyEvent(e)) {
       const isTyping = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
       if (!isTyping) goHome();
     }
@@ -1610,7 +1657,7 @@ document?.addEventListener('keydown', (e) => {
   }
 
   if (activeScreen === 'settings') {
-    if (e.key === 'Escape' || e.key === 'Backspace') {
+    if (isBackKeyEvent(e)) {
       const isTyping = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
       if (!isTyping) goHome();
     }
