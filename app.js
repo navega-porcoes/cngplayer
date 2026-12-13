@@ -1,4 +1,4 @@
-// PARTE 1 - INICIO
+alert('JS CARREGOU');// PARTE 1 - INICIO
 // Armazenamento seguro: usa localStorage quando permitido, com fallback em memória
 const memoryStorage = {};
 function safeGetItem(key) {
