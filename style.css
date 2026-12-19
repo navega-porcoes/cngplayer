@@ -336,8 +336,8 @@ body {
 
 .content-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 2vw 1.6vw;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 1.6vw 1vw;
   align-content: start;
 }
 
