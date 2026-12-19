@@ -308,6 +308,7 @@ body {
   flex-direction: column;
   padding: 2.2vh 2.5vw;
   overflow-y: auto;
+  min-width: 0;
 }
 
 .content-header {
@@ -336,15 +337,19 @@ body {
 
 .content-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 1.6vw 1vw;
   align-content: start;
+  width: 100%;
+  min-width: 0;
 }
 
 .media-card {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
+  width: 100%;
   cursor: pointer;
   transition: transform 0.15s ease;
 }
@@ -407,6 +412,7 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  width: 100%;
   max-width: 100%;
 }
 
