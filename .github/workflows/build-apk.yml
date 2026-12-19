@@ -45,6 +45,27 @@ jobs:
             npx cap add android
           fi
 
+      - name: Replace app icon
+        run: |
+          ICON="IMG-20261219-WA2227.jpg"
+          if [ -f "$ICON" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+            for spec in "mdpi 48" "hdpi 72" "xhdpi 96" "xxhdpi 144" "xxxhdpi 192"; do
+              set -- $spec
+              dir="android/app/src/main/res/mipmap-$1"
+              mkdir -p "$dir"
+              convert "$ICON" -resize ${2}x${2}^ -gravity center -extent ${2}x${2} "$dir/ic_launcher.png"
+              convert "$ICON" -resize ${2}x${2}^ -gravity center -extent ${2}x${2} "$dir/ic_launcher_round.png"
+              convert "$ICON" -resize ${2}x${2}^ -gravity center -extent ${2}x${2} "$dir/ic_launcher_foreground.png"
+            done
+            echo "Icone trocado com sucesso"
+          else
+            echo "Imagem do icone nao encontrada, mantendo icone padrao"
+          fi
+
       - name: Enable cleartext traffic in AndroidManifest.xml
         run: |
           node -e '
