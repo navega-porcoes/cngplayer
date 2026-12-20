@@ -39,6 +39,10 @@ function workerPostUpload(corpo){return workerJson('/upload-catalog',{method:'PO
 function showSync(etapa,pct,detalhe){const o=document.getElementById('sync-overlay');if(!o)return;o.classList.remove('hidden');const p=Math.max(0,Math.min(100,Math.round(pct||0)));const e1=document.getElementById('sync-stage'),e2=document.getElementById('sync-bar'),e3=document.getElementById('sync-percent'),e4=document.getElementById('sync-detail'),e5=document.getElementById('sync-retry');if(e1)e1.textContent=etapa;if(e2)e2.style.width=p+'%';if(e3)e3.textContent=p+'%';if(e4)e4.textContent=detalhe||'';if(e5)e5.classList.add('hidden')}
 function hideSync(){const o=document.getElementById('sync-overlay');if(o)o.classList.add('hidden')}
 function syncError(msg){const o=document.getElementById('sync-overlay');if(!o)return;o.classList.remove('hidden');const e1=document.getElementById('sync-stage'),e4=document.getElementById('sync-detail'),e5=document.getElementById('sync-retry');if(e1)e1.textContent='Não foi possível salvar a lista no servidor';if(e4)e4.textContent=msg||'Erro desconhecido';if(e5){e5.textContent='Entrar mesmo assim';e5.classList.remove('hidden');e5.onclick=hideSync}}
+function abrirBancoLocal(){return new Promise((resolve,reject)=>{try{const req=indexedDB.open('cngplayer',1);req.onupgradeneeded=()=>{req.result.createObjectStore('cache')};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)}catch(e){reject(e)}})}
+async function salvarCacheLocal(dados){try{const db=await abrirBancoLocal();await new Promise((resolve,reject)=>{const tx=db.transaction('cache','readwrite');tx.objectStore('cache').put(dados,'catalogo');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close()}catch(e){}}
+async function lerCacheLocal(){try{const db=await abrirBancoLocal();const dados=await new Promise((resolve,reject)=>{const req=db.transaction('cache').objectStore('cache').get('catalogo');req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error)});db.close();return dados}catch(e){return null}}
+function catalogoDoCache(cache){const montar=(badge,cats)=>({badge,categories:[{name:'FAVORITOS',items:[]},{name:'HISTÓRICO',items:[]},...(cats||[])]});return{live:montar('TV ao vivo',cache.secoes.live),movies:montar('Filmes',cache.secoes.movies),series:montar('Séries',cache.secoes.series)}}
 function mapRemoteItem(it){return{title:it.titulo||it.title||'Sem título',logo:it.logo||'',url:it.stream_url||it.url||''}}
 async function loadRemoteCatalog(sourceName){
  const secoes={live:'TV ao vivo',movies:'Filmes',series:'Séries'},resultado={},counts={live:0,movies:0,series:0};
@@ -61,51 +65,63 @@ async function ensureRemoteCategoryPage(cat){
  return true;
 }
 async function ensureRemoteCategoryAll(cat){while(cat&&cat.remote&&cat.pageLoaded<cat.totalPages){await ensureRemoteCategoryPage(cat);await yieldToUI()}}
-async function loadPlaylistIntoCatalog(playlistObj,onProgress){
+async function loadPlaylistIntoCatalog(playlistObj,onProgress,opcoes={}){
  if(!playlistObj||!playlistObj.url){activeCatalogData=null;remoteMode=false;lastLoadStats={live:0,movies:0,series:0,sourceName:''};return{ok:false,message:'Nenhuma fonte configurada.'}}
  if(isLoadingPlaylist)return{ok:false,message:'Carregamento em andamento...'};
  isLoadingPlaylist=true;
- showSync('Sincronizando catálogo...',0,'Preparando...');
+ const silencioso=Boolean(opcoes.silencioso);
+ const mostrar=(e,p,d)=>{if(!silencioso)showSync(e,p,d)};
+ mostrar('Sincronizando catálogo...',0,'Verificando servidor...');
+ let uploadId=null,uploadErro=null;
+ try{
+  const start=await workerPostUpload({acao:'start',forcar:Boolean(opcoes.forcar)});
+  if(start.ja_existe){
+   try{await loadRemoteCatalog(playlistObj.name);isLoadingPlaylist=false;if(!silencioso)hideSync();return{ok:true,counts:lastLoadStats,message:'Catálogo já estava salvo no servidor.'}}catch(e){}
+  }
+  uploadId=start.upload_id||null;
+ }catch(e){uploadErro=e}
  const sections={live:new Map(),movies:new Map(),series:new Map()},counts={live:0,movies:0,series:0},vistos=new Set();
  let pacote=[],pendingMeta=null,ultimoAviso=0,bytesRecebidos=0,bytesTotal=0,downloadConcluido=false;
- let uploadId=null,uploadChain=Promise.resolve(),uploadErro=null,pendingBatches=0,totalEnviado=0;
- try{const start=await workerPostUpload({acao:'start'});uploadId=start.upload_id}catch(e){uploadId=null;uploadErro=e}
+ let uploadChain=Promise.resolve(),totalEnviado=0;
  const totalLido=()=>counts.live+counts.movies+counts.series;
- const enfileirarPacote=lista=>{if(!uploadId||!lista.length||uploadErro)return;const copia=lista.slice();pendingBatches++;uploadChain=uploadChain.then(async()=>{try{const r=await workerPostUpload({acao:'batch',upload_id:uploadId,itens:copia});totalEnviado=r.total_recebido!=null?r.total_recebido:totalEnviado+copia.length;if(downloadConcluido&&totalLido()>0)showSync('Salvando no servidor...',Math.min(99,totalEnviado/totalLido()*100),`${totalEnviado} de ${totalLido()} itens salvos`)}catch(err){uploadErro=err}finally{pendingBatches--}})};
+ const enfileirarPacote=lista=>{if(!uploadId||!lista.length||uploadErro)return;const copia=lista.slice();uploadChain=uploadChain.then(async()=>{try{const r=await workerPostUpload({acao:'batch',upload_id:uploadId,itens:copia});totalEnviado=r.total_recebido!=null?r.total_recebido:totalEnviado+copia.length;if(downloadConcluido&&totalLido()>0)mostrar('Salvando no servidor...',Math.min(99,totalEnviado/totalLido()*100),`${totalEnviado} de ${totalLido()} itens salvos`)}catch(err){uploadErro=err}})};
  const processarLinha=raw=>{const line=String(raw||'').trim();if(!line)return;
   if(line.startsWith('#EXTINF:')){const gm=line.match(/group-title="([^"]*)"/i),lm=line.match(/tvg-logo="([^"]*)"/i);let ci=line.lastIndexOf('",');const titulo=ci!==-1?line.slice(ci+2).trim():(line.indexOf(',')!==-1?line.slice(line.indexOf(',')+1).trim():'Sem título');pendingMeta={title:titulo||'Sem título',group:((gm&&gm[1])||'').trim()||'GERAL',logo:((lm&&lm[1])||'').trim()}}
-  else if(!line.startsWith('#')&&pendingMeta){const sec=detectSectionForEntry(pendingMeta.group,pendingMeta.title,line),gu=pendingMeta.group.toUpperCase(),chave=sec+'|'+line;if(vistos.has(chave)){pendingMeta=null;return}vistos.add(chave);if(!sections[sec].has(gu))sections[sec].set(gu,{name:gu,adult:isAdultCategory({name:gu}),items:[]});const item={title:pendingMeta.title,logo:pendingMeta.logo,url:line};sections[sec].get(gu).items.push(item);counts[sec]++;pacote.push({...item,categoria:gu,tipo:sec});if(pacote.length>=100){enfileirarPacote(pacote);pacote=[]}pendingMeta=null}};
- const avisar=forcar=>{const agora=Date.now();if(!forcar&&agora-ultimoAviso<400)return;ultimoAviso=agora;if(!remoteMode)activeCatalogData=catalogFromSections(sections);lastLoadStats={...counts,sourceName:playlistObj.name};const pct=bytesTotal>0?Math.min(95,bytesRecebidos/bytesTotal*95):Math.min(95,totalLido()/1000);showSync('Baixando lista...',pct,`${counts.live} TV • ${counts.movies} filmes • ${counts.series} séries`);if(onProgress)onProgress(Math.round(pct),counts)};
+  else if(!line.startsWith('#')&&pendingMeta){const sec=detectSectionForEntry(pendingMeta.group,pendingMeta.title,line),gu=pendingMeta.group.toUpperCase(),chave=sec+'|'+line;if(vistos.has(chave)){pendingMeta=null;return}vistos.add(chave);if(!sections[sec].has(gu))sections[sec].set(gu,{name:gu,adult:isAdultCategory({name:gu}),items:[]});const item={title:pendingMeta.title,logo:pendingMeta.logo,url:line};sections[sec].get(gu).items.push(item);counts[sec]++;pacote.push({...item,categoria:gu,tipo:sec});if(pacote.length>=500){enfileirarPacote(pacote);pacote=[]}pendingMeta=null}};
+ const avisar=forcar=>{const agora=Date.now();if(!forcar&&agora-ultimoAviso<300)return;ultimoAviso=agora;if(!remoteMode)activeCatalogData=catalogFromSections(sections);lastLoadStats={...counts,sourceName:playlistObj.name};const pct=bytesTotal>0?Math.min(95,bytesRecebidos/bytesTotal*95):Math.min(95,Math.round(100*(1-Math.exp(-totalLido()/15000))));mostrar('Baixando lista...',pct,`${counts.live} TV • ${counts.movies} filmes • ${counts.series} séries`);if(onProgress)onProgress(Math.round(pct),counts)};
  try{
   const resp=await fetch(playlistObj.url);
   if(!resp.ok)throw new Error('HTTP '+resp.status);
   bytesTotal=Number(resp.headers.get('content-length'))||0;
   if(!resp.body||!resp.body.getReader)throw new Error('Sem leitura em fluxo');
   const reader=resp.body.getReader(),decoder=new TextDecoder('utf-8');let buffer='';
-  while(true){const{done,value}=await reader.read();if(done)break;bytesRecebidos+=value.byteLength;buffer+=decoder.decode(value,{stream:true});const linhas=buffer.split(/\r?\n/);buffer=linhas.pop()||'';linhas.forEach(processarLinha);avisar(false);if(pendingBatches>5)await uploadChain;await yieldToUI()}
+  while(true){const{done,value}=await reader.read();if(done)break;bytesRecebidos+=value.byteLength;buffer+=decoder.decode(value,{stream:true});const linhas=buffer.split(/\r?\n/);buffer=linhas.pop()||'';linhas.forEach(processarLinha);avisar(false);await yieldToUI()}
   if(buffer.trim())processarLinha(buffer);
  }catch(err){
-  if(totalLido()===0&&!/^HTTP /.test(err.message||'')){const txt=await fetchNativeCapacitorHttp(playlistObj.url,120000);if(txt==null){isLoadingPlaylist=false;syncError(err.message);throw err}String(txt).split(/\r?\n/).forEach(processarLinha)}
-  else if(totalLido()===0){isLoadingPlaylist=false;syncError(err.message);throw err}
+  if(totalLido()===0&&!/^HTTP /.test(err.message||'')){const txt=await fetchNativeCapacitorHttp(playlistObj.url,120000);if(txt==null){isLoadingPlaylist=false;if(!silencioso)syncError(err.message);throw err}String(txt).split(/\r?\n/).forEach(processarLinha)}
+  else if(totalLido()===0){isLoadingPlaylist=false;if(!silencioso)syncError(err.message);throw err}
  }
  downloadConcluido=true;
  enfileirarPacote(pacote);pacote=[];
- showSync('Salvando no servidor...',totalLido()>0?Math.min(99,totalEnviado/totalLido()*100):0,`${totalEnviado} de ${totalLido()} itens salvos`);
- await uploadChain;
  const total=totalLido();
+ if(total>0){
+  salvarCacheLocal({fonte:playlistObj.name,url:playlistObj.url,atualizadoEm:Date.now(),counts,secoes:{live:[...sections.live.values()],movies:[...sections.movies.values()],series:[...sections.series.values()]}});
+  safeSetItem('cng_lista_transferida',playlistObj.url);
+ }
+ mostrar('Salvando no servidor...',total>0?Math.min(99,totalEnviado/total*100):0,`${totalEnviado} de ${total} itens salvos`);
+ await uploadChain;
  let transferiu=false,erroFinal=uploadErro;
  if(uploadId&&total>0&&!uploadErro){
   const esperado=totalEnviado>0?totalEnviado:total;
-  try{await workerPostUpload({acao:'finish',upload_id:uploadId,total_esperado:esperado});transferiu=true;safeSetItem('cng_lista_transferida',playlistObj.url)}
-  catch(err){erroFinal=err;try{await workerPostUpload({acao:'finish',upload_id:uploadId,total_esperado:esperado});transferiu=true;safeSetItem('cng_lista_transferida',playlistObj.url)}catch(e){erroFinal=e}}
+  try{await workerPostUpload({acao:'finish',upload_id:uploadId,total_esperado:esperado});transferiu=true}
+  catch(err){erroFinal=err;try{await workerPostUpload({acao:'finish',upload_id:uploadId,total_esperado:esperado});transferiu=true}catch(e){erroFinal=e}}
  }
  if(uploadId&&!transferiu){try{await workerPostUpload({acao:'abort',upload_id:uploadId})}catch(e){}}
  isLoadingPlaylist=false;
- if(total===0){syncError('Nenhuma mídia encontrada na lista.');return{ok:false,message:'Nenhuma mídia encontrada.'}}
+ if(total===0){if(!silencioso)syncError('Nenhuma mídia encontrada na lista.');return{ok:false,message:'Nenhuma mídia encontrada.'}}
  avisar(true);if(onProgress)onProgress(100,counts);
- safeSetItem('cng_cache_leve',JSON.stringify({fonte:playlistObj.name,atualizadoEm:Date.now(),counts,categorias:{live:[...sections.live.keys()],movies:[...sections.movies.keys()],series:[...sections.series.keys()]}}));
- if(transferiu){showSync('Sincronização concluída!',100,`${counts.live} TV • ${counts.movies} filmes • ${counts.series} séries`);try{await loadRemoteCatalog(playlistObj.name)}catch(e){remoteMode=false;activeCatalogData=catalogFromSections(sections)}setTimeout(hideSync,700)}
- else{remoteMode=false;activeCatalogData=catalogFromSections(sections);syncError((erroFinal&&erroFinal.message)||'O servidor não confirmou o salvamento.')}
+ if(transferiu){mostrar('Sincronização concluída!',100,`${counts.live} TV • ${counts.movies} filmes • ${counts.series} séries`);try{await loadRemoteCatalog(playlistObj.name)}catch(e){remoteMode=false;activeCatalogData=catalogFromSections(sections)}if(!silencioso)setTimeout(hideSync,700)}
+ else{remoteMode=false;activeCatalogData=catalogFromSections(sections);if(!silencioso)syncError((erroFinal&&erroFinal.message)||'O servidor não confirmou o salvamento.')}
  return{ok:true,counts:lastLoadStats,message:`"${playlistObj.name}" carregado: ${counts.live} TV, ${counts.movies} filmes e ${counts.series} séries.`+(transferiu?' Salvo no servidor.':' Não foi salvo no servidor.')};
 }
 async function autoLoadPrimaryPlaylist(){
@@ -116,9 +132,15 @@ async function autoLoadPrimaryPlaylist(){
  if(deviceInfo&&deviceInfo.lista_m3u8){
   if(deviceInfo.status&&deviceInfo.status!=='ativo'){activeCatalogData=null;remoteMode=false;return false}
   const fonte={name:deviceInfo.nome_cliente||'CineGold',url:deviceInfo.lista_m3u8};
-  const jaTransferida=safeGetItem('cng_lista_transferida');
-  if(deviceInfo.tem_catalogo&&jaTransferida===deviceInfo.lista_m3u8){
+  if(deviceInfo.tem_catalogo){
    try{await loadRemoteCatalog(fonte.name);return true}catch(e){}
+  }
+  const cache=await lerCacheLocal();
+  if(cache&&cache.url===fonte.url&&cache.secoes){
+   activeCatalogData=catalogoDoCache(cache);remoteMode=false;
+   lastLoadStats={...cache.counts,sourceName:fonte.name};
+   loadPlaylistIntoCatalog(fonte,null,{silencioso:true}).catch(()=>{});
+   return true;
   }
   try{const r=await loadPlaylistIntoCatalog(fonte);return Boolean(r&&r.ok)}catch(e){return false}
  }
@@ -238,7 +260,7 @@ const settingsPanelEl=document.getElementById('settings-panel'),settingsTabs=doc
 function renderSettingsPanel(){const mac=safeGetItem('cng_device_mac')||'--:--:--:--:--:--',key=safeGetItem('cng_device_key')||'------';
  if(currentSettingsTab==='general'){const active=appSettings.playlists[0];settingsPanelEl.innerHTML=`<h2 class="panel-heading">Informação Geral</h2><div class="info-card"><h3>Informações da Conta</h3><div class="info-row"><span>Status</span><strong>${appSettings.status}</strong></div><div class="info-row"><span>Fonte ativa</span><strong>${lastLoadStats.sourceName||(active?active.name:'Nenhuma fonte adicionada')}</strong></div><div class="info-row"><span>Conteúdo carregado</span><strong>${activeCatalogData?`${lastLoadStats.live} TV / ${lastLoadStats.movies} Filmes / ${lastLoadStats.series} Séries`:'Catálogo padrão'}</strong></div><div class="info-row"><span>Data de registro</span><strong>${appSettings.registeredAt}</strong></div><div class="info-row"><span>Expira em</span><strong>${appSettings.expiresAt}</strong></div></div><div class="info-card"><h3>Informação do Dispositivo</h3><div class="info-row"><span>Endereço MAC</span><strong>${mac}</strong></div><div class="info-row"><span>Chave do dispositivo</span><strong>${key}</strong></div><div class="info-row"><span>Versão do aplicativo</span><strong>1.0.0</strong></div></div>`;return}
  if(currentSettingsTab==='playlists'){settingsPanelEl.innerHTML=`<h2 class="panel-heading">Fontes / Acesso</h2><div class="info-card"><h3>Adicionar e Carregar Fonte</h3><div class="form-grid"><input id="pl-name" class="input-dark" type="text" placeholder="Nome (ex: CineGold)"><input id="pl-url" class="input-dark" type="text" placeholder="URL da fonte (http://... ou https://...)"><button id="btn-add-pl" class="btn-primary">Salvar e Carregar</button></div><p id="pl-feedback" style="font-size:.84rem;color:#8ee0ff"></p></div><div class="info-card"><h3>Fontes Adicionadas</h3>${appSettings.playlists.length?appSettings.playlists.map((pl,i)=>`<div class="playlist-item"><div class="playlist-meta"><span class="playlist-name">${pl.name} ${i===0?'<span class="badge-active">Principal</span>':''}</span><span class="playlist-url">${pl.url}</span></div><div class="playlist-actions"><button class="btn-danger" data-delete-index="${i}">🗑 Apagar</button></div></div>`).join(''):'<p style="opacity:.75">Nenhuma fonte adicionada ainda.</p>'}</div>`;
-  document.getElementById('btn-add-pl').onclick=async()=>{const name=document.getElementById('pl-name').value.trim(),url=document.getElementById('pl-url').value.trim(),fb=document.getElementById('pl-feedback');if(!name||!url){fb.style.color='#ff8a9b';fb.textContent='Preencha o nome e a URL.';return}if(!/^https?:\/\//i.test(url)){fb.style.color='#ff8a9b';fb.textContent='Informe uma URL válida.';return}const pl={name,url};appSettings.playlists.unshift(pl);saveSettings(appSettings);fb.textContent='Carregando conteúdo...';try{const res=await loadPlaylistIntoCatalog(pl,(pct,c)=>{const f=document.getElementById('pl-feedback');if(f)f.textContent=`Carregando (${pct}%) • ${c.live} TV, ${c.movies} filmes, ${c.series} séries...`});renderSettingsPanel();const f=document.getElementById('pl-feedback');if(f){f.style.color=res.ok?'#8ee0ff':'#ffd180';f.textContent=res.message}}catch(err){renderSettingsPanel();const f=document.getElementById('pl-feedback');if(f){f.style.color='#ffd180';f.textContent='Salvo! ('+(err.message||'erro')+')'}}};
+  document.getElementById('btn-add-pl').onclick=async()=>{const name=document.getElementById('pl-name').value.trim(),url=document.getElementById('pl-url').value.trim(),fb=document.getElementById('pl-feedback');if(!name||!url){fb.style.color='#ff8a9b';fb.textContent='Preencha o nome e a URL.';return}if(!/^https?:\/\//i.test(url)){fb.style.color='#ff8a9b';fb.textContent='Informe uma URL válida.';return}const pl={name,url};appSettings.playlists.unshift(pl);saveSettings(appSettings);fb.textContent='Carregando conteúdo...';try{const res=await loadPlaylistIntoCatalog(pl,(pct,c)=>{const f=document.getElementById('pl-feedback');if(f)f.textContent=`Carregando (${pct}%) • ${c.live} TV, ${c.movies} filmes, ${c.series} séries...`},{forcar:true});renderSettingsPanel();const f=document.getElementById('pl-feedback');if(f){f.style.color=res.ok?'#8ee0ff':'#ffd180';f.textContent=res.message}}catch(err){renderSettingsPanel();const f=document.getElementById('pl-feedback');if(f){f.style.color='#ffd180';f.textContent='Salvo! ('+(err.message||'erro')+')'}}};
   settingsPanelEl.querySelectorAll('[data-delete-index]').forEach(btn=>btn.onclick=()=>{const idx=Number(btn.dataset.deleteIndex);openConfirmModal('Apagar fonte?',`Excluir "<strong>${appSettings.playlists[idx].name}</strong>"?`,async()=>{appSettings.playlists.splice(idx,1);saveSettings(appSettings);await autoLoadPrimaryPlaylist();renderSettingsPanel()})});return}
  if(currentSettingsTab==='adult'){settingsPanelEl.innerHTML=`<h2 class="panel-heading">Bloqueio Adulto (PIN)</h2><div class="info-card"><h3>Proteção de Pasta Adulta</h3><div class="info-row"><span>Bloqueio</span><strong>${appSettings.adultLocked?'Ativado':'Desativado'}</strong></div><div class="info-row"><span>PIN atual</span><strong>${appSettings.pin}</strong></div><div style="margin-top:12px"><button id="btn-toggle-adult" class="btn-primary">${appSettings.adultLocked?'Desbloquear / Alterar Estado':'Ativar Bloqueio'}</button></div></div><div class="info-card"><h3>Alterar PIN</h3><div style="display:flex;gap:10px;flex-wrap:wrap"><input id="new-pin-input" class="input-dark" type="password" maxlength="4" inputmode="numeric" placeholder="Novo PIN" style="max-width:210px"><button id="btn-save-pin" class="btn-primary">Salvar Novo PIN</button></div><p id="pin-msg" style="font-size:.84rem;color:#8ee0ff;margin-top:8px"></p></div>`;
   document.getElementById('btn-toggle-adult').onclick=()=>{if(appSettings.adultLocked)openPinModal('Confirmar PIN','Digite o PIN atual:',()=>{appSettings.adultLocked=false;unlockedAdultSession=true;saveSettings(appSettings);renderSettingsPanel()});else{appSettings.adultLocked=true;unlockedAdultSession=false;saveSettings(appSettings);renderSettingsPanel()}};
