@@ -107,7 +107,10 @@
     <section class="content-area">
       <header class="content-header">
         <h2 id="current-category-title">FILMES | AÇÃO</h2>
-        <span id="section-badge" class="section-badge">Filmes</span>
+        <div class="content-header-actions">
+          <button id="btn-history" class="back-btn">&#128337; Histórico</button>
+          <span id="section-badge" class="section-badge">Filmes</span>
+        </div>
       </header>
 
       <div id="content-grid" class="content-grid"></div>
@@ -169,6 +172,20 @@
           <button id="btn-player-next" class="player-ctrl-btn hidden">Próximo Episódio &#9197;</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- TELA DE SINCRONIZAÇÃO -->
+  <div id="sync-overlay" class="sync-overlay hidden">
+    <div class="sync-box">
+      <img src="IMG-20261219-WA2227.jpg" alt="CngPlayer" class="sync-logo" />
+      <h2 class="sync-title">Cng<span>Player</span></h2>
+      <p id="sync-stage">Sincronizando catálogo...</p>
+      <div class="sync-bar-wrap"><div id="sync-bar"></div></div>
+      <p id="sync-percent">0%</p>
+      <p id="sync-detail"></p>
+      <p class="sync-warn">Não feche o app até terminar</p>
+      <button id="sync-retry" class="btn-primary hidden">Tentar novamente</button>
     </div>
   </div>
 
