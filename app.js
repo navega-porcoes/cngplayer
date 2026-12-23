@@ -9,10 +9,22 @@ let watchProgressMap=loadWatchProgressMap();
 function getItemTitle(i){return typeof i==='string'?i:i.title}
 function loadHistory(){try{const p=JSON.parse(safeGetItem('cng_history')||'[]');return Array.isArray(p)?p:[]}catch(e){return[]}}
 function saveHistory(h){safeSetItem('cng_history',JSON.stringify(h.slice(0,200)))}
-function recordHistory(item,section){if(!item)return;const url=typeof item==='object'&&item.url?item.url.trim():'';const title=getItemTitle(item);let h=loadHistory().filter(x=>!(x.section===section&&x.title===title&&(x.url||'')===url));h.unshift({title,logo:typeof item==='object'?item.logo||'':'',url,section,updatedAt:Date.now()});saveHistory(h)}
+let playerSeriesContext=null;
+function recordHistory(item,section){
+ if(!item)return;
+ if(section==='series'&&playerSeriesContext){
+  const s=playerSeriesContext;
+  let h=loadHistory().filter(x=>!(x.section==='series'&&(s._seriesId?String(x._seriesId)===String(s._seriesId):normalizeSeriesName(x.title)===normalizeSeriesName(s.title))));
+  h.unshift({title:s.title,logo:s.logo||'',url:'',section:'series',_seriesId:s._seriesId||null,lastEpisodeTitle:getItemTitle(item),lastEpisodeUrl:typeof item==='object'?item.url||'':'',updatedAt:Date.now()});
+  saveHistory(h);return;
+ }
+ const url=typeof item==='object'&&item.url?item.url.trim():'';const title=getItemTitle(item);
+ let h=loadHistory().filter(x=>!(x.section===section&&x.title===title&&(x.url||'')===url));
+ h.unshift({title,logo:typeof item==='object'?item.logo||'':'',url,section,updatedAt:Date.now()});saveHistory(h);
+}
 function getHistoryItems(section){return loadHistory().filter(x=>x.section===section)}
-function isInHistory(item,section){const title=getItemTitle(item),url=typeof item==='object'&&item.url?item.url.trim():'';return loadHistory().some(x=>x.section===section&&(url?(x.url||'')===url:normalizeSeriesName(x.title)===normalizeSeriesName(title)))}
-function removeHistoryItem(item,section){const title=getItemTitle(item),url=typeof item==='object'&&item.url?item.url.trim():'';saveHistory(loadHistory().filter(x=>!(x.section===section&&(url?(x.url||'')===url:normalizeSeriesName(x.title)===normalizeSeriesName(title)))))}
+function isInHistory(item,section){const title=getItemTitle(item),url=typeof item==='object'&&item.url?item.url.trim():'';return loadHistory().some(x=>x.section===section&&(url?(x.url||'')===url||(x.lastEpisodeUrl||'')===url:normalizeSeriesName(x.title)===normalizeSeriesName(title)))}
+function removeHistoryItem(item,section){const title=getItemTitle(item),url=typeof item==='object'&&item.url?item.url.trim():'';saveHistory(loadHistory().filter(x=>!(x.section===section&&(url?(x.url||'')===url||(x.lastEpisodeUrl||'')===url:normalizeSeriesName(x.title)===normalizeSeriesName(title)))))}
 function loadFavorites(){try{const p=JSON.parse(safeGetItem('cng_favorites')||'[]');return Array.isArray(p)?p:[]}catch(e){return[]}}
 function saveFavorites(f){safeSetItem('cng_favorites',JSON.stringify(f.slice(0,500)))}
 function getFavoriteItems(section){return loadFavorites().filter(x=>x.section===section)}
@@ -252,7 +264,7 @@ function showPlayerControlsTemporarily(){playerOverlayEl.classList.remove('contr
 function updatePlayPauseButton(){btnPlayerPlayPauseEl.innerHTML=videoPlayerEl.paused?'&#9654;':'&#10074;&#10074;'}
 function updatePlayerModeControls(){const series=playerSectionMode==='series',live=playerSectionMode==='live';playerTypeBadgeEl.textContent=series?'Série':live?'TV ao vivo':'Filme';btnPlayerPrevEl.classList.toggle('hidden',!(series||live));btnPlayerNextEl.classList.toggle('hidden',!(series||live));if(series||live){btnPlayerPrevEl.innerHTML=series?'&#9198; Episódio Anterior':'&#9198; Canal Anterior';btnPlayerNextEl.innerHTML=series?'Próximo Episódio &#9197;':'Próximo Canal &#9197;';btnPlayerPrevEl.disabled=playerQueueIndex<=0;btnPlayerNextEl.disabled=playerQueueIndex>=playerQueue.length-1;btnPlayerPrevEl.style.opacity=btnPlayerPrevEl.disabled?.45:1;btnPlayerNextEl.style.opacity=btnPlayerNextEl.disabled?.45:1}playerSeekRowEl.classList.toggle('hidden',live);btnPlayerRewindEl.classList.toggle('hidden',live);btnPlayerForwardEl.classList.toggle('hidden',live)}
 function loadItemIntoPlayer(index){if(!playerQueue[index])return;playerQueueIndex=index;const item=playerQueue[index],url=typeof item==='object'&&item.url?item.url.trim():'';recordHistory(item,playerSectionMode);resumeTargetSeconds=getSavedResumeTime(item);lastProgressSaveTs=0;playerTitleEl.textContent=getItemTitle(item);playerMessageEl.classList.add('hidden');playerProgressEl.value=0;playerCurrentTimeEl.textContent=formatPlayerTime(resumeTargetSeconds);playerDurationEl.textContent='00:00';updatePlayerModeControls();showPlayerControlsTemporarily();if(!url){destroyHlsInstance();videoPlayerEl.pause();videoPlayerEl.removeAttribute('src');videoPlayerEl.load();playerMessageEl.textContent='Nenhuma mídia encontrada para reprodução.';playerMessageEl.classList.remove('hidden');updatePlayPauseButton();return}attachMediaSource(url)}
-function openPlayerWithItem(item,list){playerSectionMode=currentSectionKey;let q=Array.isArray(list)&&list.length?list:[item];if(playerSectionMode==='series'&&!seriesEpisodeView&&!remoteMode&&!xtreamMode)q=buildSameSeriesQueue(item,getAllSectionItems('series'));playerQueue=q;activeScreen='player';playerScreen.classList.remove('hidden');loadItemIntoPlayer(Math.max(0,q.indexOf(item)))}
+function openPlayerWithItem(item,list){playerSectionMode=currentSectionKey;playerSeriesContext=(playerSectionMode==='series'&&seriesEpisodeView)?seriesEpisodeView.sourceItem:null;let q=Array.isArray(list)&&list.length?list:[item];if(playerSectionMode==='series'&&!seriesEpisodeView&&!remoteMode&&!xtreamMode)q=buildSameSeriesQueue(item,getAllSectionItems('series'));playerQueue=q;activeScreen='player';playerScreen.classList.remove('hidden');loadItemIntoPlayer(Math.max(0,q.indexOf(item)))}
 function closePlayer(){const item=playerQueue[playerQueueIndex];if(item&&playerSectionMode!=='live')recordPlaybackProgress(item,videoPlayerEl.currentTime,videoPlayerEl.duration);clearTimeout(playerControlsTimer);destroyHlsInstance();videoPlayerEl.pause();videoPlayerEl.removeAttribute('src');videoPlayerEl.load();playerMessageEl.classList.add('hidden');playerScreen.classList.add('hidden');activeScreen='catalog';renderCategories();renderCategoryItems(false)}
 btnPlayerBackEl.onclick=closePlayer;
 btnPlayerPlayPauseEl.onclick=()=>{if(videoPlayerEl.paused)videoPlayerEl.play().catch(()=>{});else videoPlayerEl.pause();updatePlayPauseButton();showPlayerControlsTemporarily()};
@@ -272,23 +284,11 @@ playerScreen.addEventListener('click',e=>{if(e.target.closest('button,input'))re
 const ITEMS_BATCH_SIZE=30;
 let activeScreen='home',currentSectionKey='movies',selectedCategoryIndex=2,currentSearchTerm='',currentSettingsTab='general',visibleItemsCount=ITEMS_BATCH_SIZE,currentMatchedItems=[],currentMatchedTotal=0,isAppendingBatch=false,seriesEpisodeView=null,detailView=null;
 const homeScreen=document.getElementById('home-screen'),catalogScreen=document.getElementById('catalog-screen'),settingsScreen=document.getElementById('settings-screen'),categoryListEl=document.getElementById('category-list'),contentAreaEl=document.querySelector('.content-area'),contentGridEl=document.getElementById('content-grid'),categoryTitleEl=document.getElementById('current-category-title'),sectionBadgeEl=document.getElementById('section-badge'),searchInputEl=document.getElementById('search-input');
-(function injectLayoutFixes(){const st=document.createElement('style');st.textContent=`
-.cng-full .content-area{flex:1!important;width:100%!important;min-width:0!important}
-.cng-full #content-grid{width:100%!important;box-sizing:border-box!important;grid-template-columns:repeat(auto-fill,minmax(165px,1fr))!important}
-.series-detail{grid-column:1/-1!important;display:flex!important;flex-direction:row!important;gap:22px!important;width:100%!important;box-sizing:border-box!important;align-items:flex-start!important}
-.series-detail-info{flex:1!important;min-width:0!important}
-.cng-detail-buttons{display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;gap:10px!important;margin-top:14px!important}
-.cng-detail-buttons button{white-space:nowrap!important}
-.cng-seasons-bar{grid-column:1/-1!important;display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;gap:8px!important;align-items:center!important;width:100%!important}
-.cng-seasons-bar button{white-space:nowrap!important}
-.cng-back-bar{grid-column:1/-1!important;width:100%!important;margin-bottom:10px!important}
-@media(max-width:700px){.cng-detail-buttons{flex-wrap:wrap!important}.cng-full #content-grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))!important}}
-`;document.head.appendChild(st)})();
-function setCatalogFullscreen(on){const sidebar=categoryListEl.parentElement;if(sidebar)sidebar.style.display=on?'none':'';catalogScreen.classList.toggle('cng-full',Boolean(on));if(contentAreaEl){contentAreaEl.style.flex=on?'1':'';contentAreaEl.style.width=on?'100%':'';contentAreaEl.style.minWidth=on?'0':''}}
+function setCatalogFullscreen(on){catalogScreen.classList.toggle('cng-full',Boolean(on))}
 function buildBackBar(texto,onClick){const bar=document.createElement('div');bar.className='cng-back-bar';const back=document.createElement('button');back.className='back-btn';back.textContent=texto;back.onclick=onClick;bar.appendChild(back);return bar}
-function buildDetailButtons(item,section,onAssistir){
+function buildDetailButtons(item,section,onAssistir,assistirTexto){
  const bar=document.createElement('div');bar.className='cng-detail-buttons';
- const btnAssistir=document.createElement('button');btnAssistir.className='btn-primary';btnAssistir.textContent='▶ Assistir';btnAssistir.onclick=onAssistir;bar.appendChild(btnAssistir);
+ const btnAssistir=document.createElement('button');btnAssistir.className='btn-primary';btnAssistir.textContent=assistirTexto||'▶ Assistir';btnAssistir.onclick=onAssistir;bar.appendChild(btnAssistir);
  const btnFav=document.createElement('button');btnFav.className='back-btn';
  const pintarFav=()=>{btnFav.textContent=isFavorite(item,section)?'♥ Favorito':'♡ Favorito'};
  pintarFav();btnFav.onclick=()=>{toggleFavorite(item,section);pintarFav();renderCategories()};bar.appendChild(btnFav);
@@ -365,7 +365,10 @@ function renderCategoryItems(reset=false){const section=getCurrentCatalog()[curr
   const info=document.createElement('div');info.className='series-detail-info';
   const h=document.createElement('h3');h.textContent=seriesEpisodeView.name;info.appendChild(h);
   const p=document.createElement('p');p.textContent=`${seasons.size} temporada${seasons.size>1?'s':''} • ${seriesEpisodeView.items.length} episódio${seriesEpisodeView.items.length>1?'s':''}`;info.appendChild(p);
-  info.appendChild(buildDetailButtons(seriesEpisodeView.sourceItem,'series',()=>{const primeiro=(seasons.get(seriesEpisodeView.season)||[])[0];if(primeiro)openPlayerWithItem(primeiro,seriesEpisodeView.items)}));
+  const histSerie=getHistoryItems('series').find(x=>normalizeSeriesName(x.title)===normalizeSeriesName(seriesEpisodeView.name));
+  const epContinuar=histSerie&&histSerie.lastEpisodeUrl?seriesEpisodeView.items.find(i=>i.url===histSerie.lastEpisodeUrl):null;
+  if(epContinuar){const pc=document.createElement('p');const m=getItemTitle(epContinuar).match(/\bs(\d{1,2})e(\d{1,3})\b/i);pc.textContent=m?`Você parou na Temporada ${Number(m[1])}, Episódio ${Number(m[2])}`:'Você já começou esta série';info.appendChild(pc)}
+  info.appendChild(buildDetailButtons(seriesEpisodeView.sourceItem,'series',()=>{const alvo=epContinuar||(seasons.get(seriesEpisodeView.season)||[])[0];if(alvo)openPlayerWithItem(alvo,seriesEpisodeView.items)},epContinuar?'▶ Continuar':'▶ Assistir'));
   detalhe.appendChild(info);contentGridEl.appendChild(detalhe);
   if(seasons.size>1){const bar=document.createElement('div');bar.className='cng-seasons-bar';
   seasons.forEach((eps,season)=>{const btn=document.createElement('button');btn.className=season===seriesEpisodeView.season?'btn-primary':'back-btn';btn.textContent=`${seasonLabel(season)} (${eps.length})`;btn.onclick=()=>{seriesEpisodeView.season=season;visibleItemsCount=ITEMS_BATCH_SIZE;renderCategoryItems(true)};bar.appendChild(btn)});
