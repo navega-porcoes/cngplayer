@@ -892,3 +892,58 @@ body {
   gap: 10px;
   margin-top: 12px;
 }
+/* ===== Tela cheia: filme e série ===== */
+.catalog-screen.cng-full {
+  grid-template-columns: 1fr;
+}
+
+.catalog-screen.cng-full .sidebar {
+  display: none;
+}
+
+.catalog-screen.cng-full .content-grid {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.series-detail-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cng-detail-buttons {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.cng-detail-buttons button {
+  white-space: nowrap;
+}
+
+.cng-seasons-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+.cng-seasons-bar button {
+  white-space: nowrap;
+}
+
+.cng-back-bar {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 900px) {
+  .catalog-screen.cng-full .content-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
